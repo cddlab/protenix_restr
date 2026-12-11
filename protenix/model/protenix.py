@@ -52,6 +52,17 @@ from protenix.utils.torch_utils import autocasting_disable_decorator
 logger = get_logger(__name__)
 
 
+def _ligand_conformer_optin(atom_array) -> bool:
+    """True if a ligand atom opts into conformer restraints (no rgi_toolkit import)."""
+    if (
+        atom_array is None
+        or "conformer_restraints" not in atom_array.get_annotation_categories()
+    ):
+        return False
+    # json_to_feature marks exactly the non-polymer entities as hetero.
+    return bool((atom_array.conformer_restraints & atom_array.hetero).any())
+
+
 def update_input_feature_dict(input_feature_dict: dict[str, Any]) -> dict[str, Any]:
     """
     Lines 1-3 of Algorithm 5 compute d_lm, v_lm, and pad_info utilized in the AtomAttentionEncoder.
@@ -561,10 +572,11 @@ class Protenix(nn.Module):
             cache["p_lm/c_l"] = [None, None]
         # restraint-guided inference (rgi_toolkit): build the shared CombinedRestraints
         # from the stashed atom_array + restraints_config and inject it into the
-        # diffusion sampler (no-op when no restraints_config is present).
+        # diffusion sampler. No-op without a restraints_config unless a ligand opts
+        # into conformer restraints, which alone applies their defaults.
         combined_restraints = None
         _rc = input_feature_dict.get("restraints_config")
-        if _rc:
+        if _rc or _ligand_conformer_optin(input_feature_dict.get("atom_array")):
             from rgi_toolkit.combined import CombinedRestraints
             from rgi_toolkit.protenix.adapter import ProtenixAdapter
 
@@ -574,6 +586,8 @@ class Protenix(nn.Module):
             combined_restraints.setup(
                 ProtenixAdapter(input_feature_dict), nbatch=N_sample, config=_rc
             )
+            if not combined_restraints.is_active():
+                combined_restraints = None
 
         pred_dict["coordinate"] = self.sample_diffusion(
             denoise_net=self.diffusion_module,
